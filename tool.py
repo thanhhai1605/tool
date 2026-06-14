@@ -211,29 +211,41 @@ class AutoBot:
                                     
                                     # 1. Vòng lặp chờ tìm trận, click Chấp Nhận và chờ game load xong (nhận diện nhandien.png)
                                     self.log("Đang chờ tìm trận và load game (quét chapnhan.png / click (645, 552) -> chờ nhandien.png)...")
+                                    da_vao_tran = False
                                     for i in range(300): # Chờ tối đa 5 phút
-                                        # Chụp ảnh màn hình 1 lần duy nhất cho mỗi lượt quét để đảm bảo chạy nhanh
+                                        # Chụp ảnh màn hình
                                         if not self.chup() or self.screen_img is None:
                                             self.sleep_and_check(0.5)
                                             continue
                                             
-                                        # a. Thử tìm và click chapnhan.png
-                                        if self.tim_va_click_anh("chapnhan.png", threshold=0.75, re_capture=False):
-                                            pass
+                                        # a. Kiểm tra nhandien.png TRƯỚC — nếu đã vào trận rồi thì không click thêm
+                                        img_nd = cv2.imread("nhandien.png")
+                                        if img_nd is not None:
+                                            res_nd = cv2.matchTemplate(self.screen_img, img_nd, cv2.TM_CCOEFF_NORMED)
+                                            _, max_val_nd, _, max_loc_nd = cv2.minMaxLoc(res_nd)
+                                            self.log(f"[DEBUG] nhandien.png độ khớp: {max_val_nd:.3f}")
+                                            if max_val_nd >= 0.65: # Dùng threshold thấp hơn 0.75 để dễ phát hiện
+                                                h_nd, w_nd = img_nd.shape[:2]
+                                                cx = max_loc_nd[0] + w_nd // 2
+                                                cy = max_loc_nd[1] + h_nd // 2
+                                                self.log(f"Đã nhận diện thấy nhandien.png (khớp: {max_val_nd:.2f}), toạ độ: ({cx}, {cy})")                                                 
+                                                self.sleep_and_check(0.3)
+                                                
+                                                # Click vào tọa độ X=234, Y=635 theo yêu cầu
+                                                self.log("Click vào tọa độ (234, 635)...")
+                                                self.click(234, 635)
+                                                self.sleep_and_check(0.5)
+                                                da_vao_tran = True
+                                                break
+                                                
+                                        # b. Chưa thấy nhandien — thử click Chapnhan
+                                        if self.tim_va_click_anh("chapnhan.png", threshold=0.70, re_capture=False):
+                                            self.log("Click chapnhan.png thành công, chờ game phản hồi...")
+                                            self.sleep_and_check(1.5) # Chờ game chuyển màn hình
                                         else:
-                                            # Click dự phòng tọa độ Chấp nhận X=645, Y=552 ngay lập tức nếu không nhận diện được ảnh
+                                            # Click dự phòng tọa độ Chấp nhận X=645, Y=552
                                             self.click(645, 552)
-                                            
-                                        # b. Kiểm tra xem đã thấy ảnh nhandien.png (Mua KN) xuất hiện chưa
-                                        if self.tim_va_click_anh("nhandien.png", threshold=0.75, re_capture=False):
-                                            self.log("Đã nhận diện thấy nhandien.png (đã vào trận đấu)!")
-                                            self.sleep_and_check(0.3)
-                                            
-                                            # Click vào tọa độ X=234, Y=635 theo yêu cầu
-                                            self.log("Click vào tọa độ (234, 635)...")
-                                            self.click(234, 635)
                                             self.sleep_and_check(0.5)
-                                            break
                                             
                                         self.sleep_and_check(0.2)
                                         
