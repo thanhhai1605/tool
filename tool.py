@@ -301,13 +301,14 @@ class AutoBot:
                                             # Quét tìm và click nút "THOÁT"
                                             self.log("Đang quét tìm và click ảnh thoat.png...")
                                             da_thoat = False
-                                            # Thử tìm ảnh thoat.png tối đa 8 lần (khoảng 8 giây với interval 1s)
-                                            for retry in range(8):
+                                            # Thử tìm ảnh thoat.png tối đa trong 8 giây (quét nhanh với interval 0.1s)
+                                            start_time = time.time()
+                                            while time.time() - start_time < 8:
                                                 if self.tim_va_click_anh("thoat.png", threshold=self.config.get("threshold_thoat", 0.65)):
                                                     self.sleep_and_check(2) # Chờ game load ra sảnh
                                                     da_thoat = True
                                                     break
-                                                self.sleep_and_check(1)
+                                                self.sleep_and_check(0.1)
                                                 
                                             if not da_thoat:
                                                 # Nếu sau 8s không quét được ảnh, thực hiện click dự phòng 1 lần duy nhất
