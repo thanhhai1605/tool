@@ -1,9 +1,11 @@
 import sys
 import os
+import importlib
 import threading
 import queue
 import time
 import subprocess
+from tkinter import filedialog
 import customtkinter as ctk
 
 # Thiết lập giao diện CustomTkinter
@@ -13,7 +15,7 @@ ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark
 # Import bot từ file tool.py
 try:
     import tool
-    from tool import AutoBot, ADB
+    from tool import AutoBot
 except ImportError:
     print("[-] Không tìm thấy file tool.py hoặc các thư viện cần thiết trong cùng thư mục.")
     sys.exit(1)
@@ -23,8 +25,8 @@ class App(ctk.CTk):
         super().__init__()
 
         # Cấu hình cửa sổ
-        self.title("TFT AUTO BOT - GIẢI LẬP LDPLAYER")
-        self.geometry("1000x700")
+        self.title("TFT AUTO BOT - MUMU PLAYER & LDPLAYER")
+        self.geometry("1000x740")
 
         # Hàng đợi chứa logs từ bot gửi lên GUI
         self.log_queue = queue.Queue()
@@ -93,12 +95,34 @@ class App(ctk.CTk):
         # --- PANEL THÔNG TIN ADB & GIẢ LẬP ---
         self.device_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
         self.device_frame.grid(row=0, column=0, padx=20, pady=(15, 10), sticky="ew")
-        
+        self.device_frame.grid_columnconfigure(0, weight=1)
+
         self.lbl_devices = ctk.CTkLabel(self.device_frame, text="Thiết bị ADB đang kết nối: Đang quét...", font=ctk.CTkFont(size=14, weight="bold"))
         self.lbl_devices.grid(row=0, column=0, padx=5, pady=5, sticky="w")
-        
+
         self.btn_scan_devices = ctk.CTkButton(self.device_frame, text="Quét Thiết Bị", width=120, command=self.scan_devices)
-        self.btn_scan_devices.grid(row=0, column=1, padx=15, pady=5, sticky="e")
+        self.btn_scan_devices.grid(row=0, column=1, padx=5, pady=5, sticky="e")
+
+        # Cấu hình đường dẫn ADB & Port MuMu
+        self.adb_frame = ctk.CTkFrame(self.device_frame, fg_color="transparent")
+        self.adb_frame.grid(row=1, column=0, columnspan=2, padx=5, pady=(5, 0), sticky="ew")
+        self.adb_frame.grid_columnconfigure(1, weight=1)
+
+        self.lbl_adb = ctk.CTkLabel(self.adb_frame, text="Đường dẫn ADB:")
+        self.lbl_adb.grid(row=0, column=0, padx=(0, 8), pady=3, sticky="w")
+
+        self.entry_adb = ctk.CTkEntry(self.adb_frame, placeholder_text=r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe")
+        self.entry_adb.grid(row=0, column=1, padx=5, pady=3, sticky="ew")
+        self.entry_adb.insert(0, tool.ADB)
+
+        self.btn_browse_adb = ctk.CTkButton(self.adb_frame, text="Chọn ADB", width=90, command=self.browse_adb)
+        self.btn_browse_adb.grid(row=0, column=2, padx=(5, 0), pady=3, sticky="e")
+
+        self.lbl_mumu_ports = ctk.CTkLabel(self.adb_frame, text="Port MuMu (tùy chọn):")
+        self.lbl_mumu_ports.grid(row=1, column=0, padx=(0, 8), pady=3, sticky="w")
+
+        self.entry_mumu_ports = ctk.CTkEntry(self.adb_frame, placeholder_text="Để trống để tự quét 16384, 16416,... và 7555 (hoặc nhập vd: 16384, 16416)")
+        self.entry_mumu_ports.grid(row=1, column=1, columnspan=2, padx=(5, 0), pady=3, sticky="ew")
 
         # --- PANEL CẤU HÌNH THAM SỐ (SETTINGS) ---
         self.settings_frame = ctk.CTkFrame(self.main_frame)
@@ -235,11 +259,29 @@ class App(ctk.CTk):
         self.entry_user.delete(0, "end")
         self.entry_pass.delete(0, "end")
 
+    def browse_adb(self):
+        """Mở hộp thoại chọn file adb.exe của MuMu hoặc LDPlayer."""
+        path = filedialog.askopenfilename(
+            title="Chọn file adb.exe",
+            filetypes=[("Executable", "*.exe"), ("All files", "*.*")]
+        )
+        if path:
+            self.entry_adb.delete(0, "end")
+            self.entry_adb.insert(0, path)
+            tool.set_adb_path(path)
+            self.scan_devices()
+
     def scan_devices(self):
-        """Quét và tìm các thiết bị ADB đang kết nối"""
+        """Quét và tìm các thiết bị ADB đang kết nối (hỗ trợ tự kết nối MuMu Player)"""
         try:
-            result = subprocess.run([ADB, "devices"], capture_output=True, text=True)
-            devices = [line.split()[0] for line in result.stdout.strip().split('\n')[1:] if 'device' in line]
+            adb_input = self.entry_adb.get().strip()
+            if adb_input:
+                tool.set_adb_path(adb_input)
+
+            ports_raw = self.entry_mumu_ports.get().strip()
+            custom_ports = [p.strip() for p in ports_raw.split(",") if p.strip()] if ports_raw else None
+
+            devices = tool.get_active_devices(auto_connect_mumu=True, custom_ports=custom_ports)
             if not devices:
                 self.lbl_devices.configure(text="Thiết bị ADB đang kết nối: Không tìm thấy giả lập nào!")
                 self.devices = []
@@ -250,7 +292,7 @@ class App(ctk.CTk):
         except Exception as e:
             self.lbl_devices.configure(text="Thiết bị ADB đang kết nối: Lỗi gọi lệnh adb.exe")
             self.devices = []
-            self.log_queue.put(f"[Hệ thống Lỗi] Không tìm thấy ADB tại '{ADB}' hoặc ADB bị lỗi: {e}")
+            self.log_queue.put(f"[Hệ thống Lỗi] Không tìm thấy ADB tại '{tool.ADB}' hoặc ADB bị lỗi: {e}")
 
     # ==========================================
     # CÁC HÀM ĐIỀU KHIỂN CHẠY BOT (WORKER THREAD)
@@ -284,6 +326,12 @@ class App(ctk.CTk):
             return
 
         self.log_to_queue(f"[Hệ thống] Đang khởi chạy bot với {acc_count} tài khoản trên {len(self.devices)} giả lập...")
+
+        # Nạp lại code mới nhất từ tool.py (tránh phải tắt mở lại GUI sau mỗi lần sửa code)
+        importlib.reload(tool)
+        adb_input = self.entry_adb.get().strip()
+        if adb_input:
+            tool.set_adb_path(adb_input)
 
         # Reset cờ điều khiển
         tool.STOP_BOT = False
@@ -322,7 +370,7 @@ class App(ctk.CTk):
 
     def bot_worker(self, device, index, account_queue, config):
         """Worker Thread chạy vòng lặp chính của bot cho từng giả lập"""
-        bot = AutoBot(device, index, log_callback=self.log_to_queue, config=config)
+        bot = tool.AutoBot(device, index, log_callback=self.log_to_queue, config=config)
         
         while not account_queue.empty() and not tool.STOP_BOT:
             try:

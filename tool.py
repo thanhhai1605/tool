@@ -3,6 +3,7 @@ import time
 import threading
 import queue
 import os
+import socket
 import cv2
 import numpy as np
 import pytesseract
@@ -11,8 +12,44 @@ from pytesseract import Output
 # Đường dẫn Tesseract
 pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 
-# Đường dẫn ADB
-ADB = r"C:\LDPlayer\LDPlayer9\adb.exe"
+# Danh sách đường dẫn ADB phổ biến (MuMu Player & LDPlayer)
+COMMON_ADB_PATHS = [
+    r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
+    r"C:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
+    r"D:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
+    r"D:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
+    r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
+    r"D:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
+    r"C:\Program Files (x86)\MuMu\emulator\nemu\vmonitor\bin\adb_server.exe",
+    r"C:\Program Files\MuMu\emulator\nemu\vmonitor\bin\adb_server.exe",
+    r"C:\LDPlayer\LDPlayer9\adb.exe",
+    r"D:\LDPlayer\LDPlayer9\adb.exe",
+    r"C:\LDPlayer\LDPlayer4.0\adb.exe",
+]
+
+
+def find_adb_path():
+    """Tự động tìm file adb.exe (ưu tiên trong thư mục tool, sau đó tới MuMu/LDPlayer)."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    local_adb_paths = [
+        os.path.join(base_dir, "adb", "adb.exe"),
+        os.path.join(base_dir, "adb.exe"),
+    ]
+    for path in local_adb_paths + COMMON_ADB_PATHS:
+        if os.path.exists(path):
+            return path
+    return "adb"
+
+
+def set_adb_path(path):
+    """Cập nhật đường dẫn ADB đang sử dụng."""
+    global ADB
+    if path and path.strip():
+        ADB = path.strip()
+
+
+# Đường dẫn ADB (tự động nhận diện MuMu / LDPlayer)
+ADB = find_adb_path()
 
 # Cờ điều khiển Bot
 STOP_BOT = False
@@ -43,8 +80,46 @@ class AutoBot:
         if result.stdout:
             image_array = np.frombuffer(result.stdout, dtype=np.uint8)
             self.screen_img = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
-            return True
+            if self.screen_img is not None:
+                h, w = self.screen_img.shape[:2]
+                self._screen_size = (w, h)
+                return True
         return False
+
+    def _get_scale(self):
+        """Tính tỷ lệ màn hình thực tế so với độ phân giải gốc 1280x720."""
+        if not hasattr(self, '_screen_size') or self._screen_size is None:
+            self.chup()
+        if hasattr(self, '_screen_size') and self._screen_size is not None:
+            w, h = self._screen_size
+            if w > 0 and h > 0:
+                return w / 1280.0, h / 720.0
+        return 1.0, 1.0
+
+    def _resize_template(self, img_mau):
+        """Scale ảnh mẫu (chụp ở 1280x720) về đúng độ phân giải hiện tại của giả lập."""
+        sx, sy = self._get_scale()
+        if abs(sx - 1.0) < 0.01 and abs(sy - 1.0) < 0.01:
+            return img_mau
+        interp = cv2.INTER_AREA if sx < 1.0 else cv2.INTER_LINEAR
+        new_w = max(1, int(round(img_mau.shape[1] * sx)))
+        new_h = max(1, int(round(img_mau.shape[0] * sy)))
+        return cv2.resize(img_mau, (new_w, new_h), interpolation=interp)
+
+    def _scale_xy(self, x, y):
+        sx, sy = self._get_scale()
+        return int(round(x * sx)), int(round(y * sy))
+
+    def click_base(self, x, y, duration=150):
+        """Click tọa độ quy chuẩn 1280x720 (tự scale theo độ phân giải máy)."""
+        tx, ty = self._scale_xy(x, y)
+        self.click(tx, ty, duration=duration)
+
+    def vuot_base(self, start_x, start_y, end_x, end_y, duration=500):
+        """Vuốt tọa độ quy chuẩn 1280x720 (tự scale theo độ phân giải máy)."""
+        sx, sy = self._scale_xy(start_x, start_y)
+        ex, ey = self._scale_xy(end_x, end_y)
+        self.vuot(sx, sy, ex, ey, duration=duration)
 
     def tim_va_click_anh(self, ten_anh_mau, threshold=None, re_capture=True, double_click=False):
         if threshold is None:
@@ -61,6 +136,7 @@ class AutoBot:
         img_mau = cv2.imread(ten_anh_mau)
         if img_mau is None: 
             return False
+        img_mau = self._resize_template(img_mau)
             
         result = cv2.matchTemplate(self.screen_img, img_mau, cv2.TM_CCOEFF_NORMED)
         min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
@@ -77,6 +153,104 @@ class AutoBot:
                 self.click(center_x, center_y)
             return True
         return False
+
+    def tim_vi_tri_anh(self, ten_anh_mau, threshold=None, re_capture=True):
+        """Tìm vị trí tâm ảnh mẫu trên màn hình, trả về (center_x, center_y) hoặc None."""
+        if threshold is None:
+            threshold = self.config.get("threshold_normal", 0.75)
+
+        if re_capture or not hasattr(self, 'screen_img') or self.screen_img is None:
+            if not self.chup() or self.screen_img is None:
+                return None
+
+        if not os.path.exists(ten_anh_mau):
+            return None
+
+        img_mau = cv2.imread(ten_anh_mau)
+        if img_mau is None:
+            return None
+        img_mau = self._resize_template(img_mau)
+
+        result = cv2.matchTemplate(self.screen_img, img_mau, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(result)
+        if max_val >= threshold:
+            h, w = img_mau.shape[:2]
+            return (max_loc[0] + w // 2, max_loc[1] + h // 2), max_val
+        return None
+
+    def kiem_tra_vung_mau_do(self, x1, y1, x2, y2):
+        """Tính tỷ lệ pixel màu đỏ trong vùng [y1:y2, x1:x2] của ảnh màn hình hiện tại."""
+        if not hasattr(self, 'screen_img') or self.screen_img is None:
+            return 0.0
+
+        img_h, img_w = self.screen_img.shape[:2]
+        x1 = max(0, int(x1))
+        y1 = max(0, int(y1))
+        x2 = min(img_w, int(x2))
+        y2 = min(img_h, int(y2))
+        if x2 <= x1 or y2 <= y1:
+            return 0.0
+
+        roi = self.screen_img[y1:y2, x1:x2]
+        if roi.size == 0:
+            return 0.0
+
+        b = roi[:, :, 0].astype(np.int16)
+        g = roi[:, :, 1].astype(np.int16)
+        r = roi[:, :, 2].astype(np.int16)
+        bgr_red = (r > 90) & ((r - g) > 30) & ((r - b) > 30)
+
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        hsv_red = ((hsv[:, :, 0] <= 15) | (hsv[:, :, 0] >= 165)) & (hsv[:, :, 1] >= 70) & (hsv[:, :, 2] >= 60)
+
+        return float(np.mean(bgr_red & hsv_red))
+
+    def kiem_tra_dau_hang_do(self, threshold=0.70, min_red_ratio=0.35, re_capture=True):
+        """Kiểm tra nút ĐẦU HÀNG có xuất hiện và đang sáng màu đỏ không.
+
+        Trả về (status, center_pos, match_score, red_ratio), với status thuộc:
+        - 'red': thấy nút ĐẦU HÀNG và vùng nút có màu đỏ đạt ngưỡng
+        - 'not_red': thấy nút ĐẦU HÀNG nhưng bị mờ/xám (chưa sáng đỏ)
+        - 'not_found': không thấy nút ĐẦU HÀNG trên màn hình
+        """
+        if re_capture or not hasattr(self, 'screen_img') or self.screen_img is None:
+            if not self.chup() or self.screen_img is None:
+                return "not_found", None, 0.0, 0.0
+
+        if not os.path.exists("dauhang.png"):
+            self.log("Không tìm thấy file ảnh mẫu: dauhang.png")
+            return "not_found", None, 0.0, 0.0
+
+        img_mau = cv2.imread("dauhang.png")
+        if img_mau is None:
+            return "not_found", None, 0.0, 0.0
+        img_mau = self._resize_template(img_mau)
+
+        result = cv2.matchTemplate(self.screen_img, img_mau, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(result)
+        if max_val < threshold:
+            return "not_found", None, float(max_val), 0.0
+
+        h, w = img_mau.shape[:2]
+        x1, y1 = max_loc[0], max_loc[1]
+        center = (x1 + w // 2, y1 + h // 2)
+        red_ratio = self.kiem_tra_vung_mau_do(x1, y1, x1 + w, y1 + h)
+        status = "red" if red_ratio >= min_red_ratio else "not_red"
+        return status, center, float(max_val), red_ratio
+
+    def tim_hoac_click(self, ten_anh_mau, base_x, base_y, threshold=None, retries=5, wait_between=1.0):
+        """Tìm ảnh để click; nếu quá số lần thử vẫn mờ/không khớp thì click theo tọa độ dự phòng."""
+        for _ in range(retries):
+            if STOP_BOT:
+                return False
+            if self.tim_va_click_anh(ten_anh_mau, threshold=threshold):
+                return True
+            self.sleep_and_check(wait_between)
+
+        tx, ty = self._scale_xy(base_x, base_y)
+        self.log(f"Không nhận diện được '{ten_anh_mau}' sau {retries} lần, click tọa độ dự phòng: ({tx}, {ty})")
+        self.click(tx, ty)
+        return True
 
     def tim_va_click_chu_ocr(self, tu_khoa_list):
         if not self.chup() or self.screen_img is None: 
@@ -149,196 +323,316 @@ class AutoBot:
 
     def dang_nhap(self, username, password):
         self.log(f"Bat dau dang nhap: {username}")
+        w, h = self._screen_size if hasattr(self, '_screen_size') and self._screen_size else (0, 0)
+        if w == 0:
+            self._get_scale()
         
-        # Click nút 'ĐĂNG NHẬP' ở màn hình ngoài
-        self.click(640, 430)
+        # Click nút 'ĐĂNG NHẬP' ở màn hình ngoài (ưu tiên nhận diện ảnh dang_nhap.png, dự phòng tọa độ)
+        if not (os.path.exists("dang_nhap.png") and self.tim_va_click_anh("dang_nhap.png", threshold=0.65)):
+            self.click_base(640, 513)
         self.log("Da click nut Dang Nhap o man hinh chinh, cho 2 giay...")
         self.sleep_and_check(2)  # Chờ giao diện giật sang màn hình nhập tài khoản
         
         # Nhập username
-        self.click(200, 290)
+        self.click_base(200, 290)
         self.sleep_and_check(0.8)
         subprocess.run([ADB, "-s", self.port, "shell", "input", "text", username])
         self.sleep_and_check(0.5)
         
         # Nhập password
-        self.click(805, 289)
+        self.click_base(805, 289)
         self.sleep_and_check(0.8)
         subprocess.run([ADB, "-s", self.port, "shell", "input", "text", password])
         self.sleep_and_check(1)
         
         # Click mũi tên / nút Đăng Nhập để vào game
-        self.click(1132, 584)
+        self.click_base(1132, 584)
         
-        # Chờ game tải (login xong vào sảnh mất khá nhiều thời gian, thiết lập tầm 8-10s)
-        self.log(f"Đang chờ game load vào sảnh...")
-        self.sleep_and_check(8)  
-        
-        # Click dấu X để đóng popup chào mừng
-        self.log(f"Click dấu X ẩn popup chào mừng...")
-        self.click(536, 447)
-        self.sleep_and_check(2)
-        
-        # Click tiếp vào tọa độ X=639, Y=448 theo yêu cầu
-        self.log(f"Click tiep vao nut xac nhan (639, 448)...")
-        self.click(639, 448)
-        self.sleep_and_check(2)
-        
-        # Vòng lặp cho nhận diện ảnh nút "CHƠI"
+        # Chờ game tải vào sảnh rồi nhận diện nút "CHƠI" luôn (kết hợp tọa độ dự phòng (1036, 601) -> (777, 451) trên 960x540)
+        self.log("Đang chờ game load vào sảnh...")
+        self.sleep_and_check(5)
+
         self.log("Cho hien thi sảnh, quet tim anh choi.png...")
-        for _ in range(5):  # Thử quét 5 lần nếu game load chậm
-            if self.tim_va_click_anh("choi.png", threshold=0.75):
-                self.sleep_and_check(0.5)
-                # Giữ tại tọa độ X=385, Y=126 rồi vuốt qua trái (X giảm xuống ví dụ 100, Y giữ nguyên 126)
-                self.vuot(385, 126, 100, 126, 800)
-                self.sleep_and_check(0.5) # Chờ cuộn màn hình xong
-                
-                # Quét tìm và click nút "THỬ THÁCH CỦA GÀ MÁY"
-                self.log("Đang quét tìm và click ảnh gamay.png...")
-                for _ in range(5): # Thử quét 5 lần phòng khi game phản hồi chậm
-                    if self.tim_va_click_anh("gamay.png", threshold=0.75):
+        if self.tim_hoac_click("choi.png", 1036, 601, threshold=0.75, retries=12, wait_between=1.0):
+            self.sleep_and_check(1.0)
+            # Quét tìm và click "ĐẤU THƯỜNG" (kết hợp tọa độ dự phòng (451, 188) -> (338, 141) trên 960x540)
+            self.log("Đang quét tìm và click ĐẤU THƯỜNG (dauthuong.png)...")
+            if self.tim_hoac_click("dauthuong.png", 451, 188, threshold=0.65, retries=8, wait_between=1.0):
+                self.sleep_and_check(1.0)
+                # Vòng lặp trận đấu: batdau -> chapnhan -> nhandien vào game -> đếm ngược 7 phút 30 giây -> bước tiếp theo
+                while True:
+                    if STOP_BOT:
+                        break
+
+                    # Quét tìm và click nút "BẮT ĐẦU" (kết hợp tọa độ dự phòng (1027, 595) -> (770, 446) trên 960x540)
+                    self.log("Đang quét tìm và click ảnh batdau.png...")
+                    if self.tim_hoac_click("batdau.png", 1027, 595, threshold=0.75, retries=6, wait_between=1.0):
                         self.sleep_and_check(0.5)
-                        
-                        # Vòng lặp vô chậm: batdau -> chapnhan -> nhandien -> bantuong -> chiendau -> thoat -> choilai -> lặp lại
-                        while True:
-                            if STOP_BOT: break
-                            
-                            # Quét tìm và click nút "BẮT ĐẦU"
-                            self.log("Đang quét tìm và click ảnh batdau.png...")
-                            for _ in range(5): # Thử quét 5 lần
-                                if self.tim_va_click_anh("batdau.png", threshold=0.75):
+
+                        # 1. Vòng lặp chờ tìm trận, click Chấp Nhận và chờ vào trong trận (nhận diện nhandien.png)
+                        self.log("Đang chờ tìm trận và load vào game (quét chapnhan.png / dự phòng (484, 414) -> chờ nhandien.png)...")
+                        da_vao_tran = False
+                        for _ in range(300):  # Chờ tối đa 5 phút
+                            if STOP_BOT:
+                                break
+                            if not self.chup() or self.screen_img is None:
+                                self.sleep_and_check(0.5)
+                                continue
+
+                            # a. Kiểm tra nhandien.png TRƯỚC — nếu đã vào bàn cờ thì dừng click Chấp Nhận
+                            if os.path.exists("nhandien.png"):
+                                img_nd = cv2.imread("nhandien.png")
+                                if img_nd is not None:
+                                    img_nd = self._resize_template(img_nd)
+                                    res_nd = cv2.matchTemplate(self.screen_img, img_nd, cv2.TM_CCOEFF_NORMED)
+                                    _, max_val_nd, _, _ = cv2.minMaxLoc(res_nd)
+                                    if max_val_nd >= 0.75:
+                                        self.log(f"Đã nhận diện vào trong game! (nhandien.png khớp: {max_val_nd:.2f})")
+                                        da_vao_tran = True
+                                        break
+
+                            # b. Chưa vào game — thử click chapnhan.png, nếu mờ thì click tọa độ dự phòng
+                            if self.tim_va_click_anh("chapnhan.png", threshold=0.70, re_capture=False):
+                                self.log("Click chapnhan.png thành công, chờ game phản hồi...")
+                                self.sleep_and_check(1.5)
+                            else:
+                                self.click_base(645, 552)
+                                self.sleep_and_check(0.5)
+
+                            self.sleep_and_check(0.2)
+
+                        if da_vao_tran and not STOP_BOT:
+                            # 2. Đếm ngược 7 phút 30 giây (450 giây)
+                            total_seconds = 7 * 60 + 30
+                            self.log("Bắt đầu đếm ngược 7 phút 30 giây (450 giây)...")
+                            remaining = total_seconds
+                            while remaining > 0 and not STOP_BOT:
+                                mins, secs = divmod(remaining, 60)
+                                self.log(f"Đếm ngược trong trận: còn {mins:02d}:{secs:02d}...")
+                                step = min(30, remaining)
+                                self.sleep_and_check(step)
+                                remaining -= step
+
+                            if not STOP_BOT:
+                                self.log("Đã hết 7 phút 30 giây đếm ngược! Click 3 tọa độ (mỗi điểm 2 lần) trước khi Mua XP...")
+                                # 3. Click lần lượt 3 điểm #1, #2, #3 (mỗi điểm 2 lần) trước khi Mua XP
+                                # Quy chuẩn 1280x720: (373, 143), (577, 139), (784, 149) -> trên 960x540: (280, 107), (433, 104), (588, 112)
+                                cac_diem_truoc_xp = [(373, 143), (577, 139), (784, 149)]
+                                for idx, (bx, by) in enumerate(cac_diem_truoc_xp, start=1):
+                                    if STOP_BOT:
+                                        break
+                                    tx, ty = self._scale_xy(bx, by)
+                                    for lan in range(1, 3):
+                                        if STOP_BOT:
+                                            break
+                                        self.log(f"Click điểm trước XP #{idx} lần {lan}/2 tại ({tx}, {ty})...")
+                                        self.click(tx, ty)
+                                        self.sleep_and_check(0.2)
+                                    self.sleep_and_check(0.3)
+
+                            if not STOP_BOT:
+                                self.log("Thực hiện Mua XP 20 lần...")
+                                # 4. Tìm nút Mua XP (muaxp.png) hoặc dùng tọa độ dự phòng (76, 643) -> (57, 482) trên 960x540
+                                xp_pos = None
+                                for _ in range(3):
+                                    if STOP_BOT:
+                                        break
+                                    found = self.tim_vi_tri_anh("muaxp.png", threshold=0.65)
+                                    if found:
+                                        xp_pos, score = found
+                                        self.log(f"Nhận diện được muaxp.png (độ khớp: {score:.2f}) tại {xp_pos}")
+                                        break
                                     self.sleep_and_check(0.5)
-                                    
-                                    # 1. Vòng lặp chờ tìm trận, click Chấp Nhận và chờ game load xong (nhận diện nhandien.png)
-                                    self.log("Đang chờ tìm trận và load game (quét chapnhan.png / click (645, 552) -> chờ nhandien.png)...")
-                                    da_vao_tran = False
-                                    for i in range(300): # Chờ tối đa 5 phút
-                                        # Chụp ảnh màn hình
+
+                                if xp_pos is None:
+                                    xp_pos = self._scale_xy(76, 643)
+                                    self.log(f"Không nhận diện được muaxp.png, dùng tọa độ dự phòng: {xp_pos}")
+
+                                for lan in range(1, 21):
+                                    if STOP_BOT:
+                                        break
+                                    self.click(xp_pos[0], xp_pos[1])
+                                    self.log(f"Đã click Mua XP lần {lan}/20 tại {xp_pos}")
+                                    self.sleep_and_check(0.2)
+
+                                # 5. Click lần lượt 3 điểm #1, #2, #3 sau khi Mua XP 20 lần
+                                if not STOP_BOT:
+                                    cac_diem = [(589, 480), (696, 480), (647, 453)]
+                                    for idx, (bx, by) in enumerate(cac_diem, start=1):
+                                        if STOP_BOT:
+                                            break
+                                        tx, ty = self._scale_xy(bx, by)
+                                        self.log(f"Click điểm #{idx} tại ({tx}, {ty})...")
+                                        self.click(tx, ty)
+                                        self.sleep_and_check(0.5)
+
+                                # 6. Mở Cài đặt -> phải thấy nút ĐẦU HÀNG màu đỏ mới click, chưa đỏ thì đứng đợi nó sáng
+                                da_dau_hang = False
+                                da_ket_thuc_som = False
+                                if not STOP_BOT:
+                                    self.log("Đang mở Cài đặt và đợi nút ĐẦU HÀNG sáng màu đỏ...")
+                                    wait_red_count = 0
+                                    not_found_count = 0
+                                    while not STOP_BOT:
                                         if not self.chup() or self.screen_img is None:
                                             self.sleep_and_check(0.5)
                                             continue
-                                            
-                                        # a. Kiểm tra nhandien.png TRƯỚC — nếu đã vào trận rồi thì không click thêm
-                                        img_nd = cv2.imread("nhandien.png")
-                                        if img_nd is not None:
-                                            res_nd = cv2.matchTemplate(self.screen_img, img_nd, cv2.TM_CCOEFF_NORMED)
-                                            _, max_val_nd, _, max_loc_nd = cv2.minMaxLoc(res_nd)
-                                            self.log(f"[DEBUG] nhandien.png độ khớp: {max_val_nd:.3f}")
-                                            if max_val_nd >= 0.65: # Dùng threshold thấp hơn 0.75 để dễ phát hiện
-                                                h_nd, w_nd = img_nd.shape[:2]
-                                                cx = max_loc_nd[0] + w_nd // 2
-                                                cy = max_loc_nd[1] + h_nd // 2
-                                                self.log(f"Đã nhận diện thấy nhandien.png (khớp: {max_val_nd:.2f}), toạ độ: ({cx}, {cy})")                                                 
-                                                self.sleep_and_check(0.3)
-                                                
-                                                # Click vào tọa độ X=234, Y=635 theo yêu cầu
-                                                self.log("Click vào tọa độ (234, 635)...")
-                                                self.click(234, 635)
-                                                self.sleep_and_check(0.5)
-                                                da_vao_tran = True
-                                                break
-                                                
-                                        # b. Chưa thấy nhandien — thử click Chapnhan
-                                        if self.tim_va_click_anh("chapnhan.png", threshold=0.70, re_capture=False):
-                                            self.log("Click chapnhan.png thành công, chờ game phản hồi...")
-                                            self.sleep_and_check(1.5) # Chờ game chuyển màn hình
+
+                                        status, dh_pos, score, red_ratio = self.kiem_tra_dau_hang_do(
+                                            threshold=0.70,
+                                            min_red_ratio=0.35,
+                                            re_capture=False,
+                                        )
+
+                                        if status == "red":
+                                            self.log(
+                                                f"Phát hiện nút ĐẦU HÀNG màu đỏ (khớp: {score:.2f}, tỷ lệ đỏ: {red_ratio:.2f}), click tại {dh_pos}!"
+                                            )
+                                            self.click(dh_pos[0], dh_pos[1])
+                                            da_dau_hang = True
+                                            self.sleep_and_check(1.0)
+                                            break
+
+                                        if status == "not_red":
+                                            not_found_count = 0
+                                            wait_red_count += 1
+                                            if wait_red_count == 1 or wait_red_count % 10 == 0:
+                                                self.log(
+                                                    f"Nút ĐẦU HÀNG chưa sáng màu đỏ (khớp: {score:.2f}, tỷ lệ đỏ: {red_ratio:.2f}), đứng đợi..."
+                                                )
+                                            self.sleep_and_check(1.5)
+                                            continue
+
+                                        # Chưa thấy nút Đầu hàng -> kiểm tra xem trận đã hiện CHƠI LẠI chưa
+                                        if self.tim_vi_tri_anh("choilai.png", threshold=0.70, re_capture=False):
+                                            self.log("Phát hiện nút CHƠI LẠI trong lúc đợi Đầu hàng, bỏ qua bước đầu hàng...")
+                                            da_ket_thuc_som = True
+                                            break
+
+                                        # Chưa mở Cài đặt -> bấm nút Cài đặt (caidat.png / dự phòng (1080, 44))
+                                        not_found_count += 1
+                                        found_cd = self.tim_vi_tri_anh("caidat.png", threshold=0.75, re_capture=False)
+                                        if found_cd:
+                                            cd_pos, cd_score = found_cd
+                                            self.log(f"Nhận diện được caidat.png (độ khớp: {cd_score:.2f}), click mở Cài đặt tại {cd_pos}...")
+                                            self.click(cd_pos[0], cd_pos[1])
+                                            self.sleep_and_check(1.0)
+                                        elif not_found_count >= 2:
+                                            cd_fallback = self._scale_xy(1080, 44)
+                                            self.log(f"Chưa thấy bảng Cài đặt, thử click tọa độ dự phòng {cd_fallback}...")
+                                            self.click(cd_fallback[0], cd_fallback[1])
+                                            not_found_count = 0
+                                            self.sleep_and_check(1.0)
                                         else:
-                                            # Click dự phòng tọa độ Chấp nhận X=645, Y=552
-                                            self.click(645, 552)
-                                            self.sleep_and_check(0.5)
-                                            
-                                        self.sleep_and_check(0.2)
-                                        
-                                    # 2. Chờ và click bán tướng (bantuong.png) khi vào trận
-                                    self.log("Đang quét tìm và click ảnh bantuong.png...")
-                                    for _ in range(60): # Chờ tối đa 2 phút
-                                        if self.tim_va_click_anh("bantuong.png", threshold=0.75):
-                                            self.sleep_and_check(0.5)
-                                            # Bước 1: Quét tìm và click nút "CHIẾN ĐẤU!" (chiendau.png)
-                                            self.log("Đang quét tìm và click ảnh chiendau.png...")
-                                            for _ in range(30): # Chờ tối đa 1 phút
-                                                if self.tim_va_click_anh("chiendau.png", threshold=0.75):
-                                                    break
-                                                self.sleep_and_check(0.5)
-                                                
-                                            # Quét doilai.png, nếu thấy thì click (568, 539) rồi mới click chiendau1
-                                            self.log("Quét tìm doilai.png sau chiendau...")
-                                            for _ in range(30): # Chờ tối đa ~30s
-                                                if self.tim_va_click_anh("doilai.png", threshold=0.75):
-                                                    self.log("Thấy doilai.png! Click (568, 539)...")
-                                                    self.sleep_and_check(0.3)
-                                                    self.click(568, 539)
-                                                    self.sleep_and_check(0.3)
-                                                    break
-                                                self.sleep_and_check(0.3)
-                                            
-                                            # Bước 2: Quét nhanh tìm và click ảnh chiendau1.png
-                                            self.log("Đang quét nhanh tìm và click ảnh chiendau1.png...")
-                                            for _ in range(15):
-                                                if self.tim_va_click_anh("chiendau1.png", threshold=0.75):
-                                                    break
-                                                self.sleep_and_check(0.1)
-                                                
-                                            # Quét doilai.png, nếu thấy thì click (568, 539) rồi mới click chiendau2
-                                            self.log("Quét tìm doilai.png sau chiendau1...")
-                                            for _ in range(30): # Chờ tối đa ~30s
-                                                if self.tim_va_click_anh("doilai.png", threshold=0.75):
-                                                    self.log("Thấy doilai.png! Click (568, 539)...")
-                                                    self.sleep_and_check(0.3)
-                                                    self.click(568, 539)
-                                                    self.sleep_and_check(0.3)
-                                                    break
-                                                self.sleep_and_check(0.3)
-                                            
-                                            # Bước 3: Quét nhanh tìm và click ảnh chiendau2.png
-                                            self.log("Đang quét nhanh tìm và click ảnh chiendau2.png...")
-                                            for _ in range(15):
-                                                if self.tim_va_click_anh("chiendau2.png", threshold=0.75):
-                                                    self.sleep_and_check(0.5)
-                                                    break
-                                                self.sleep_and_check(0.1)
-                                            
-                                            # Quét tìm và click nút "THOÁT"
-                                            self.log("Đang quét tìm và click ảnh thoat.png...")
-                                            da_thoat = False
-                                            # Thử tìm ảnh thoat.png tối đa trong 8 giây (quét nhanh với interval 0.1s)
-                                            start_time = time.time()
-                                            while time.time() - start_time < 8:
-                                                if self.tim_va_click_anh("thoat.png", threshold=self.config.get("threshold_thoat", 0.65)):
-                                                    self.sleep_and_check(2) # Chờ game load ra sảnh
-                                                    da_thoat = True
-                                                    break
-                                                self.sleep_and_check(0.1)
-                                                
-                                            if not da_thoat:
-                                                # Nếu sau 8s không quét được ảnh, thực hiện click dự phòng 1 lần duy nhất
-                                                x_t = self.config.get("x_thoat", 1072)
-                                                y_t = self.config.get("y_thoat", 536)
-                                                self.log(f"Không quét được thoat.png sau 8s, click dự phòng 1 lần vào tọa độ ({x_t}, {y_t})...")
-                                                self.click(x_t, y_t)
-                                                self.sleep_and_check(2) # Chờ game load ra sảnh
-                                                
-                                            # Quét tìm và click nút "CHƠI LẠI"
-                                            self.log("Đang quét tìm và click ảnh choilai.png...")
-                                            for _ in range(30): # Chờ tối đa 1 phút
-                                                if self.tim_va_click_anh("choilai.png", threshold=0.75):
-                                                    self.sleep_and_check(0.5)
-                                                    break
-                                                self.sleep_and_check(0.5)
-                                            self.log("Hoàn thành 1 vòng! Bắt đầu lại từ batdau.png...")
-                                            break # Thoát vòng for bantuong, quay lại while True
-                                        self.sleep_and_check(1)
-                                    break # Thoát vòng for batdau
-                                self.sleep_and_check(1)
+                                            self.sleep_and_check(0.8)
+
+                                # 7. Click nút dấu tích ✓ xác nhận đầu hàng (xacnhan.png / dự phòng (735, 424) -> (551, 318) trên 960x540)
+                                if da_dau_hang and not da_ket_thuc_som and not STOP_BOT:
+                                    self.log("Đang tìm và click nút dấu tích xác nhận (xacnhan.png)...")
+                                    self.tim_hoac_click("xacnhan.png", 735, 424, threshold=0.75, retries=5, wait_between=0.5)
+                                    self.sleep_and_check(2.0)
+
+                                # 8. Đợi cho tới khi xuất hiện chữ "CHƠI LẠI" (choilai.png) mới thao tác tiếp
+                                if not STOP_BOT:
+                                    self.log("Đang đợi xuất hiện nút CHƠI LẠI (choilai.png)...")
+                                    wait_count = 0
+                                    while not STOP_BOT:
+                                        found_cl = self.tim_vi_tri_anh("choilai.png", threshold=0.70)
+                                        if found_cl:
+                                            cl_pos, score = found_cl
+                                            self.log(f"Đã phát hiện CHƠI LẠI (độ khớp: {score:.2f}), click tại {cl_pos}!")
+                                            self.click(cl_pos[0], cl_pos[1])
+                                            self.sleep_and_check(1.5)
+                                            break
+                                        wait_count += 1
+                                        if wait_count % 10 == 0:
+                                            self.log("Vẫn đang đợi nút CHƠI LẠI xuất hiện...")
+                                        self.sleep_and_check(1.0)
+
+                                self.log("Hoàn thành 1 trận! Quay lại bước BẮT ĐẦU cho trận tiếp theo...")
+                                self.sleep_and_check(1.5)
                     self.sleep_and_check(1)
-                break
-            self.sleep_and_check(1)
         
         self.log(f"Da hoan thanh chuoi khoi tao cho tai khoan: {username}")
 
-def get_active_devices():
+def _is_port_open(host, port, timeout=0.05):
+    """Kiểm tra nhanh xem cổng TCP local có đang lắng nghe không."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            return sock.connect_ex((host, port)) == 0
+    except OSError:
+        return False
+
+
+def connect_mumu_devices(max_tabs=10, custom_ports=None):
+    """Tự động dò và kết nối ADB tới các tab MuMu Player (16384, 16416,... hoặc 7555)."""
+    if custom_ports:
+        ports_to_check = []
+        for item in custom_ports:
+            try:
+                ports_to_check.append(int(str(item).strip()))
+            except ValueError:
+                continue
+    else:
+        # MuMu 12 dùng port bắt đầu từ 16384, mỗi tab tăng 32
+        ports_to_check = [16384 + 32 * i for i in range(max_tabs)]
+
+    connected = []
+    for port in ports_to_check:
+        if _is_port_open("127.0.0.1", port):
+            target = f"127.0.0.1:{port}"
+            try:
+                subprocess.run(
+                    [ADB, "connect", target],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                connected.append(target)
+            except Exception:
+                pass
+
+    # Chỉ thử cổng 7555 (MuMu 6/9) nếu không tìm thấy cổng MuMu 12 nào để tránh trùng 1 tab thành 2
+    if not custom_ports and not connected and _is_port_open("127.0.0.1", 7555):
+        target = "127.0.0.1:7555"
+        try:
+            subprocess.run([ADB, "connect", target], capture_output=True, text=True, timeout=3)
+            connected.append(target)
+        except Exception:
+            pass
+
+    return connected
+
+
+def _read_adb_devices():
     result = subprocess.run([ADB, "devices"], capture_output=True, text=True)
-    return [line.split()[0] for line in result.stdout.strip().split('\n')[1:] if 'device' in line]
+    devices = []
+    for line in result.stdout.strip().split('\n')[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == 'device':
+            devices.append(parts[0])
+    return devices
+
+
+def get_active_devices(auto_connect_mumu=True, custom_ports=None):
+    if custom_ports:
+        connect_mumu_devices(custom_ports=custom_ports)
+        return _read_adb_devices()
+
+    if auto_connect_mumu:
+        connect_mumu_devices()
+
+    devices = _read_adb_devices()
+    # Nếu MuMu 12 đã kết nối qua 127.0.0.1:16384+ thì loại bỏ bản trùng emulator-5554+ của chính tab đó
+    duplicates = set()
+    for i in range(10):
+        mumu_port = f"127.0.0.1:{16384 + 32 * i}"
+        emu_id = f"emulator-{5554 + 2 * i}"
+        if mumu_port in devices and emu_id in devices:
+            duplicates.add(emu_id)
+
+    return [d for d in devices if d not in duplicates]
 
 def worker(device, index, account_queue):
     bot = AutoBot(device, index)
