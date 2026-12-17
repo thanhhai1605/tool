@@ -178,6 +178,44 @@ class AutoBot:
             return (max_loc[0] + w // 2, max_loc[1] + h // 2), max_val
         return None
 
+    def tim_va_click_chapnhan(self, threshold=0.58, re_capture=False):
+        """Tìm nút CHẤP NHẬN bằng ảnh xám + đa tỷ lệ để tránh sai màu/độ sáng giữa các máy."""
+        if re_capture or not hasattr(self, 'screen_img') or self.screen_img is None:
+            if not self.chup() or self.screen_img is None:
+                return False, 0.0
+
+        if not os.path.exists("chapnhan.png"):
+            return False, 0.0
+
+        tpl_gray = cv2.imread("chapnhan.png", cv2.IMREAD_GRAYSCALE)
+        if tpl_gray is None:
+            return False, 0.0
+
+        scr_gray = cv2.cvtColor(self.screen_img, cv2.COLOR_BGR2GRAY)
+        sx, sy = self._get_scale()
+
+        best_val = 0.0
+        best_center = None
+        for ratio in (0.92, 1.0, 1.08):
+            nw = max(1, int(round(tpl_gray.shape[1] * sx * ratio)))
+            nh = max(1, int(round(tpl_gray.shape[0] * sy * ratio)))
+            if nw >= scr_gray.shape[1] or nh >= scr_gray.shape[0]:
+                continue
+            interp = cv2.INTER_AREA if (sx * ratio) < 1.0 else cv2.INTER_LINEAR
+            tpl_resized = cv2.resize(tpl_gray, (nw, nh), interpolation=interp)
+            res = cv2.matchTemplate(scr_gray, tpl_resized, cv2.TM_CCOEFF_NORMED)
+            _, mv, _, ml = cv2.minMaxLoc(res)
+            if mv > best_val:
+                best_val = mv
+                best_center = (ml[0] + nw // 2, ml[1] + nh // 2)
+
+        if best_val >= threshold and best_center is not None:
+            self.log(f"Nhận diện được 'chapnhan.png' (gray khớp: {best_val:.2f}), click toạ độ: {best_center}")
+            self.click(best_center[0], best_center[1])
+            return True, best_val
+
+        return False, best_val
+
     def kiem_tra_vung_mau_do(self, x1, y1, x2, y2):
         """Tính tỷ lệ pixel màu đỏ trong vùng [y1:y2, x1:x2] của ảnh màn hình hiện tại."""
         if not hasattr(self, 'screen_img') or self.screen_img is None:
@@ -377,15 +415,18 @@ class AutoBot:
                         self.sleep_and_check(1.0)
 
                         # 1. Vòng lặp chờ tìm trận, click Chấp Nhận và chờ vào trong trận (nhận diện nhandien.png)
-                        self.log("Đang chờ tìm trận và load vào game (ưu tiên quét chapnhan.png, chậm mới bấm dự phòng -> chờ nhandien.png)...")
+                        self.log("Đang chờ tìm trận và load vào game (quét chapnhan.png ảnh xám + đa tỷ lệ, dự phòng mỗi ~3s -> chờ nhandien.png)...")
                         da_vao_tran = False
                         miss_chapnhan = 0
+                        scan_count = 0
                         for _ in range(300):  # Chờ tối đa 5 phút
                             if STOP_BOT:
                                 break
                             if not self.chup() or self.screen_img is None:
-                                self.sleep_and_check(1.0)
+                                self.sleep_and_check(0.8)
                                 continue
+
+                            scan_count += 1
 
                             # a. Kiểm tra nhandien.png TRƯỚC — nếu đã vào bàn cờ thì dừng click Chấp Nhận
                             if os.path.exists("nhandien.png"):
@@ -399,20 +440,21 @@ class AutoBot:
                                         da_vao_tran = True
                                         break
 
-                            # b. Chưa vào game — ưu tiên quét chapnhan.png trước, chỉ bấm tọa độ dự phòng nếu đợi lâu (~15s) chưa thấy ảnh
-                            if self.tim_va_click_anh("chapnhan.png", threshold=0.70, re_capture=False):
-                                self.log("Click chapnhan.png thành công, chờ game phản hồi...")
+                            # b. Chưa vào game — quét chapnhan.png (ảnh xám + đa tỷ lệ), nếu chưa khớp sau ~3s thì bấm dự phòng 1 lần để kịp cửa sổ 4-5s
+                            ok_cn, cn_score = self.tim_va_click_chapnhan(threshold=0.58, re_capture=False)
+                            if ok_cn:
                                 miss_chapnhan = 0
                                 self.sleep_and_check(2.0)
                             else:
                                 miss_chapnhan += 1
-                                if miss_chapnhan >= 15:
-                                    self.log("Chưa nhận diện được chapnhan.png sau ~15s, bấm tọa độ dự phòng...")
+                                if scan_count % 5 == 0:
+                                    self.log(f"[DEBUG] Đang tìm chapnhan.png (gray max: {cn_score:.2f}/0.58)...")
+                                if miss_chapnhan >= 3:
                                     self.click_base(645, 552)
                                     miss_chapnhan = 0
-                                    self.sleep_and_check(1.5)
-                                else:
                                     self.sleep_and_check(1.0)
+                                else:
+                                    self.sleep_and_check(0.8)
 
                         if da_vao_tran and not STOP_BOT:
                             # 2. Đếm ngược 7 phút 30 giây (450 giây)
