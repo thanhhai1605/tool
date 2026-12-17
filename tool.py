@@ -348,17 +348,24 @@ class AutoBot:
         # Click mũi tên / nút Đăng Nhập để vào game
         self.click_base(1132, 584)
         
-        # Chờ game tải vào sảnh rồi nhận diện nút "CHƠI" luôn (kết hợp tọa độ dự phòng (1036, 601) -> (777, 451) trên 960x540)
+        # Chờ game tải vào sảnh rồi bắt đầu từ bước CHƠI
         self.log("Đang chờ game load vào sảnh...")
         self.sleep_and_check(5)
+        self.chay_tu_choi(username=username)
+
+    def chay_tu_choi(self, username="Guest"):
+        """Bỏ qua đăng nhập, bắt đầu quét thẳng nút CHƠI -> ĐẤU THƯỜNG -> vòng lặp trận."""
+        w, h = self._screen_size if hasattr(self, '_screen_size') and self._screen_size else (0, 0)
+        if w == 0:
+            self._get_scale()
 
         self.log("Cho hien thi sảnh, quet tim anh choi.png...")
-        if self.tim_hoac_click("choi.png", 1036, 601, threshold=0.75, retries=12, wait_between=1.0):
-            self.sleep_and_check(1.0)
+        if self.tim_hoac_click("choi.png", 1036, 601, threshold=0.75, retries=20, wait_between=1.5):
+            self.sleep_and_check(1.5)
             # Quét tìm và click "ĐẤU THƯỜNG" (kết hợp tọa độ dự phòng (451, 188) -> (338, 141) trên 960x540)
             self.log("Đang quét tìm và click ĐẤU THƯỜNG (dauthuong.png)...")
-            if self.tim_hoac_click("dauthuong.png", 451, 188, threshold=0.65, retries=8, wait_between=1.0):
-                self.sleep_and_check(1.0)
+            if self.tim_hoac_click("dauthuong.png", 451, 188, threshold=0.65, retries=15, wait_between=1.5):
+                self.sleep_and_check(1.5)
                 # Vòng lặp trận đấu: batdau -> chapnhan -> nhandien vào game -> đếm ngược 7 phút 30 giây -> bước tiếp theo
                 while True:
                     if STOP_BOT:
@@ -366,17 +373,18 @@ class AutoBot:
 
                     # Quét tìm và click nút "BẮT ĐẦU" (kết hợp tọa độ dự phòng (1027, 595) -> (770, 446) trên 960x540)
                     self.log("Đang quét tìm và click ảnh batdau.png...")
-                    if self.tim_hoac_click("batdau.png", 1027, 595, threshold=0.75, retries=6, wait_between=1.0):
-                        self.sleep_and_check(0.5)
+                    if self.tim_hoac_click("batdau.png", 1027, 595, threshold=0.75, retries=15, wait_between=1.5):
+                        self.sleep_and_check(1.0)
 
                         # 1. Vòng lặp chờ tìm trận, click Chấp Nhận và chờ vào trong trận (nhận diện nhandien.png)
-                        self.log("Đang chờ tìm trận và load vào game (quét chapnhan.png / dự phòng (484, 414) -> chờ nhandien.png)...")
+                        self.log("Đang chờ tìm trận và load vào game (ưu tiên quét chapnhan.png, chậm mới bấm dự phòng -> chờ nhandien.png)...")
                         da_vao_tran = False
+                        miss_chapnhan = 0
                         for _ in range(300):  # Chờ tối đa 5 phút
                             if STOP_BOT:
                                 break
                             if not self.chup() or self.screen_img is None:
-                                self.sleep_and_check(0.5)
+                                self.sleep_and_check(1.0)
                                 continue
 
                             # a. Kiểm tra nhandien.png TRƯỚC — nếu đã vào bàn cờ thì dừng click Chấp Nhận
@@ -391,15 +399,20 @@ class AutoBot:
                                         da_vao_tran = True
                                         break
 
-                            # b. Chưa vào game — thử click chapnhan.png, nếu mờ thì click tọa độ dự phòng
+                            # b. Chưa vào game — ưu tiên quét chapnhan.png trước, chỉ bấm tọa độ dự phòng nếu đợi lâu (~15s) chưa thấy ảnh
                             if self.tim_va_click_anh("chapnhan.png", threshold=0.70, re_capture=False):
                                 self.log("Click chapnhan.png thành công, chờ game phản hồi...")
-                                self.sleep_and_check(1.5)
+                                miss_chapnhan = 0
+                                self.sleep_and_check(2.0)
                             else:
-                                self.click_base(645, 552)
-                                self.sleep_and_check(0.5)
-
-                            self.sleep_and_check(0.2)
+                                miss_chapnhan += 1
+                                if miss_chapnhan >= 15:
+                                    self.log("Chưa nhận diện được chapnhan.png sau ~15s, bấm tọa độ dự phòng...")
+                                    self.click_base(645, 552)
+                                    miss_chapnhan = 0
+                                    self.sleep_and_check(1.5)
+                                else:
+                                    self.sleep_and_check(1.0)
 
                         if da_vao_tran and not STOP_BOT:
                             # 2. Đếm ngược 7 phút 30 giây (450 giây)
@@ -432,9 +445,9 @@ class AutoBot:
 
                             if not STOP_BOT:
                                 self.log("Thực hiện Mua XP 20 lần...")
-                                # 4. Tìm nút Mua XP (muaxp.png) hoặc dùng tọa độ dự phòng (76, 643) -> (57, 482) trên 960x540
+                                # 4. Tìm nút Mua XP (muaxp.png) lâu hơn khi lag, không thấy mới dùng tọa độ dự phòng (76, 643) -> (57, 482) trên 960x540
                                 xp_pos = None
-                                for _ in range(3):
+                                for _ in range(8):
                                     if STOP_BOT:
                                         break
                                     found = self.tim_vi_tri_anh("muaxp.png", threshold=0.65)
@@ -442,7 +455,7 @@ class AutoBot:
                                         xp_pos, score = found
                                         self.log(f"Nhận diện được muaxp.png (độ khớp: {score:.2f}) tại {xp_pos}")
                                         break
-                                    self.sleep_and_check(0.5)
+                                    self.sleep_and_check(1.0)
 
                                 if xp_pos is None:
                                     xp_pos = self._scale_xy(76, 643)
@@ -517,19 +530,19 @@ class AutoBot:
                                             self.log(f"Nhận diện được caidat.png (độ khớp: {cd_score:.2f}), click mở Cài đặt tại {cd_pos}...")
                                             self.click(cd_pos[0], cd_pos[1])
                                             self.sleep_and_check(1.0)
-                                        elif not_found_count >= 2:
+                                        elif not_found_count >= 6:
                                             cd_fallback = self._scale_xy(1080, 44)
                                             self.log(f"Chưa thấy bảng Cài đặt, thử click tọa độ dự phòng {cd_fallback}...")
                                             self.click(cd_fallback[0], cd_fallback[1])
                                             not_found_count = 0
-                                            self.sleep_and_check(1.0)
+                                            self.sleep_and_check(1.5)
                                         else:
-                                            self.sleep_and_check(0.8)
+                                            self.sleep_and_check(1.0)
 
                                 # 7. Click nút dấu tích ✓ xác nhận đầu hàng (xacnhan.png / dự phòng (735, 424) -> (551, 318) trên 960x540)
                                 if da_dau_hang and not da_ket_thuc_som and not STOP_BOT:
                                     self.log("Đang tìm và click nút dấu tích xác nhận (xacnhan.png)...")
-                                    self.tim_hoac_click("xacnhan.png", 735, 424, threshold=0.75, retries=5, wait_between=0.5)
+                                    self.tim_hoac_click("xacnhan.png", 735, 424, threshold=0.75, retries=10, wait_between=1.0)
                                     self.sleep_and_check(2.0)
 
                                 # 8. Đợi cho tới khi xuất hiện chữ "CHƠI LẠI" (choilai.png) mới thao tác tiếp
@@ -634,53 +647,25 @@ def get_active_devices(auto_connect_mumu=True, custom_ports=None, max_tabs=30):
 
     return [d for d in devices if d not in duplicates]
 
-def worker(device, index, account_queue):
+def worker(device, index, account_queue=None):
     bot = AutoBot(device, index)
-    while not account_queue.empty():
-        try:
-            # Lấy 1 tài khoản từ hàng đợi ra
-            username, password = account_queue.get_nowait()
-        except queue.Empty:
-            break
-            
-        # Thực hiện đăng nhập
-        bot.dang_nhap(username, password)
-        account_queue.task_done()
+    bot.chay_tu_choi()
 
 if __name__ == "__main__":
-    account_file = "accounts.txt"
-    acc_queue = queue.Queue()
-    
-    # 1. Đọc danh sách tài khoản từ file
-    if os.path.exists(account_file):
-        with open(account_file, "r", encoding="utf-8") as f:
-            for line in f:
-                parts = line.strip().split('|')
-                if len(parts) == 2:
-                    acc_queue.put((parts[0], parts[1]))
-                    
-    if acc_queue.empty():
-        print(f"[-] Không có tài khoản nào trong '{account_file}'. Vui lòng nhập theo định dạng: taikhoan|matkhau")
-        exit()
-        
-    print(f"[*] Đã tải lên {acc_queue.qsize()} tài khoản cần đăng nhập.")
-
-    # 2. Xử lý chia việc cho các giả lập
+    # Bỏ qua đăng nhập, chạy thẳng từ bước quét CHƠI trên tất cả các tab đang bật
     devices = get_active_devices()
     if not devices:
         print("[-] Không tìm thấy thiết bị / giả lập nào đang bật ADB.")
     else:
         print(f"[*] Tìm thấy {len(devices)} thiết bị: {devices}")
         threads = []
-        
-        # Mở Thread cho mỗi giả lập, các giả lập sẽ tự động bốc acc trong queue ra xử lý
+
         for index, device in enumerate(devices):
-            t = threading.Thread(target=worker, args=(device, index + 1, acc_queue))
+            t = threading.Thread(target=worker, args=(device, index + 1))
             t.start()
             threads.append(t)
-        
-        # Chờ chạy xong toàn bộ danh sách tài khoản
+
         for t in threads:
             t.join()
-            
+
         print("[*] Đã hoàn thành gửi lệnh trên tất cả các tab.")

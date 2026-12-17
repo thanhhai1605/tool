@@ -304,28 +304,8 @@ class App(ctk.CTk):
             self.log_to_queue("[Hệ thống] Lỗi: Không thể chạy bot vì không phát hiện giả lập nào đang bật ADB.")
             return
 
-        # Lưu tài khoản từ UI sang file
-        self.save_accounts_from_ui()
-
-        # Nạp tài khoản vào hàng đợi chạy bot
-        self.acc_queue = queue.Queue()
-        acc_count = 0
-        if os.path.exists(self.account_file):
-            with open(self.account_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    parts = line.split('|')
-                    if len(parts) == 2:
-                        self.acc_queue.put((parts[0], parts[1]))
-                        acc_count += 1
-
-        if acc_count == 0:
-            self.log_to_queue("[Hệ thống] Lỗi: File accounts.txt trống hoặc sai cấu trúc (taikhoan|matkhau).")
-            return
-
-        self.log_to_queue(f"[Hệ thống] Đang khởi chạy bot với {acc_count} tài khoản trên {len(self.devices)} giả lập...")
+        # Tạm thời bỏ qua bước đăng nhập, bắt đầu quét thẳng từ nút CHƠI trên tất cả giả lập
+        self.log_to_queue(f"[Hệ thống] Đang khởi chạy bot (bỏ qua đăng nhập, bắt đầu từ CHƠI) trên {len(self.devices)} giả lập...")
 
         # Nạp lại code mới nhất từ tool.py (tránh phải tắt mở lại GUI sau mỗi lần sửa code)
         importlib.reload(tool)
@@ -371,16 +351,10 @@ class App(ctk.CTk):
     def bot_worker(self, device, index, account_queue, config):
         """Worker Thread chạy vòng lặp chính của bot cho từng giả lập"""
         bot = tool.AutoBot(device, index, log_callback=self.log_to_queue, config=config)
-        
-        while not account_queue.empty() and not tool.STOP_BOT:
-            try:
-                username, password = account_queue.get_nowait()
-            except queue.Empty:
-                break
-                
-            bot.dang_nhap(username, password)
-            account_queue.task_done()
-            
+
+        if not tool.STOP_BOT:
+            bot.chay_tu_choi()
+
         self.log_to_queue(f"[TAB {index} - {device}] Luồng hoàn thành công việc hoặc đã bị dừng.")
         
         # Nếu tất cả các thread đã dừng, bật lại nút Bắt đầu trên GUI
