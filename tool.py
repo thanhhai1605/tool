@@ -565,7 +565,7 @@ def _is_port_open(host, port, timeout=0.05):
         return False
 
 
-def connect_mumu_devices(max_tabs=10, custom_ports=None):
+def connect_mumu_devices(max_tabs=30, custom_ports=None):
     """Tự động dò và kết nối ADB tới các tab MuMu Player (16384, 16416,... hoặc 7555)."""
     if custom_ports:
         ports_to_check = []
@@ -615,18 +615,18 @@ def _read_adb_devices():
     return devices
 
 
-def get_active_devices(auto_connect_mumu=True, custom_ports=None):
+def get_active_devices(auto_connect_mumu=True, custom_ports=None, max_tabs=30):
     if custom_ports:
-        connect_mumu_devices(custom_ports=custom_ports)
+        connect_mumu_devices(max_tabs=max_tabs, custom_ports=custom_ports)
         return _read_adb_devices()
 
     if auto_connect_mumu:
-        connect_mumu_devices()
+        connect_mumu_devices(max_tabs=max_tabs)
 
     devices = _read_adb_devices()
     # Nếu MuMu 12 đã kết nối qua 127.0.0.1:16384+ thì loại bỏ bản trùng emulator-5554+ của chính tab đó
     duplicates = set()
-    for i in range(10):
+    for i in range(max_tabs):
         mumu_port = f"127.0.0.1:{16384 + 32 * i}"
         emu_id = f"emulator-{5554 + 2 * i}"
         if mumu_port in devices and emu_id in devices:
