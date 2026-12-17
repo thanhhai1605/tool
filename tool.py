@@ -178,25 +178,25 @@ class AutoBot:
             return (max_loc[0] + w // 2, max_loc[1] + h // 2), max_val
         return None
 
-    def tim_va_click_chapnhan(self, threshold=0.58, re_capture=False):
-        """Tìm nút CHẤP NHẬN bằng ảnh xám + đa tỷ lệ để tránh sai màu/độ sáng giữa các máy."""
+    def tim_anh_xam_da_ty_le(self, ten_anh_mau, threshold=0.60, re_capture=False, scales=(0.92, 1.0, 1.08)):
+        """Tìm ảnh mẫu bằng ảnh xám + đa tỷ lệ để tránh sai màu/DPI giữa các máy."""
         if re_capture or not hasattr(self, 'screen_img') or self.screen_img is None:
             if not self.chup() or self.screen_img is None:
-                return False, 0.0
+                return None, 0.0
 
-        if not os.path.exists("chapnhan.png"):
-            return False, 0.0
+        if not os.path.exists(ten_anh_mau):
+            return None, 0.0
 
-        tpl_gray = cv2.imread("chapnhan.png", cv2.IMREAD_GRAYSCALE)
+        tpl_gray = cv2.imread(ten_anh_mau, cv2.IMREAD_GRAYSCALE)
         if tpl_gray is None:
-            return False, 0.0
+            return None, 0.0
 
         scr_gray = cv2.cvtColor(self.screen_img, cv2.COLOR_BGR2GRAY)
         sx, sy = self._get_scale()
 
         best_val = 0.0
         best_center = None
-        for ratio in (0.92, 1.0, 1.08):
+        for ratio in scales:
             nw = max(1, int(round(tpl_gray.shape[1] * sx * ratio)))
             nh = max(1, int(round(tpl_gray.shape[0] * sy * ratio)))
             if nw >= scr_gray.shape[1] or nh >= scr_gray.shape[0]:
@@ -210,10 +210,17 @@ class AutoBot:
                 best_center = (ml[0] + nw // 2, ml[1] + nh // 2)
 
         if best_val >= threshold and best_center is not None:
-            self.log(f"Nhận diện được 'chapnhan.png' (gray khớp: {best_val:.2f}), click toạ độ: {best_center}")
-            self.click(best_center[0], best_center[1])
-            return True, best_val
+            return best_center, best_val
 
+        return None, best_val
+
+    def tim_va_click_chapnhan(self, threshold=0.58, re_capture=False):
+        """Tìm nút CHẤP NHẬN bằng ảnh xám + đa tỷ lệ để tránh sai màu/độ sáng giữa các máy."""
+        center, best_val = self.tim_anh_xam_da_ty_le("chapnhan.png", threshold=threshold, re_capture=re_capture)
+        if center is not None:
+            self.log(f"Nhận diện được 'chapnhan.png' (gray khớp: {best_val:.2f}), click toạ độ: {center}")
+            self.click(center[0], center[1])
+            return True, best_val
         return False, best_val
 
     def kiem_tra_vung_mau_do(self, x1, y1, x2, y2):
@@ -428,17 +435,18 @@ class AutoBot:
 
                             scan_count += 1
 
-                            # a. Kiểm tra nhandien.png TRƯỚC — nếu đã vào bàn cờ thì dừng click Chấp Nhận
-                            if os.path.exists("nhandien.png"):
-                                img_nd = cv2.imread("nhandien.png")
-                                if img_nd is not None:
-                                    img_nd = self._resize_template(img_nd)
-                                    res_nd = cv2.matchTemplate(self.screen_img, img_nd, cv2.TM_CCOEFF_NORMED)
-                                    _, max_val_nd, _, _ = cv2.minMaxLoc(res_nd)
-                                    if max_val_nd >= 0.75:
-                                        self.log(f"Đã nhận diện vào trong game! (nhandien.png khớp: {max_val_nd:.2f})")
-                                        da_vao_tran = True
-                                        break
+                            # a. Kiểm tra đã vào trong trận chưa (ưu tiên nhandien.png, dự phòng muaxp.png — đều dùng ảnh xám + đa tỷ lệ)
+                            nd_pos, nd_score = self.tim_anh_xam_da_ty_le("nhandien.png", threshold=0.62, re_capture=False)
+                            if nd_pos is not None:
+                                self.log(f"Đã nhận diện vào trong game! (nhandien.png khớp: {nd_score:.2f})")
+                                da_vao_tran = True
+                                break
+
+                            xp_pos_check, xp_score = self.tim_anh_xam_da_ty_le("muaxp.png", threshold=0.65, re_capture=False)
+                            if xp_pos_check is not None:
+                                self.log(f"Đã nhận diện vào trong game qua nút Mua XP! (muaxp.png khớp: {xp_score:.2f})")
+                                da_vao_tran = True
+                                break
 
                             # b. Chưa vào game — quét chapnhan.png (ảnh xám + đa tỷ lệ), nếu chưa khớp sau ~3s thì bấm dự phòng 1 lần để kịp cửa sổ 4-5s
                             ok_cn, cn_score = self.tim_va_click_chapnhan(threshold=0.58, re_capture=False)
@@ -448,7 +456,7 @@ class AutoBot:
                             else:
                                 miss_chapnhan += 1
                                 if scan_count % 5 == 0:
-                                    self.log(f"[DEBUG] Đang tìm chapnhan.png (gray max: {cn_score:.2f}/0.58)...")
+                                    self.log(f"[DEBUG] Đang tìm chapnhan={cn_score:.2f}/0.58 | nhandien={nd_score:.2f}/0.62 | muaxp={xp_score:.2f}/0.65")
                                 if miss_chapnhan >= 3:
                                     self.click_base(645, 552)
                                     miss_chapnhan = 0
